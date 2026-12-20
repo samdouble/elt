@@ -4,7 +4,7 @@ version = "0.1.0"
 description = "Loads MongoDB data into Snowflake with dlt"
 requires-python = ">=3.12"
 dependencies = [
-  "boto3>=1.43.71,<2",
+  "boto3>=1.45.3,<2",
   "dlt[snowflake]>=1.33.0,<2",
   "pymongo>=4.17.0,<5",
   "smart-open[s3]>=8.0.1,<11",
