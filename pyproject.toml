@@ -1,6 +1,6 @@
 [project]
 name = "elt"
-version = "0.1.0"
+version = "0.2.0"
 description = "Loads MongoDB data into Snowflake with dlt"
 requires-python = ">=3.12"
 dependencies = [
