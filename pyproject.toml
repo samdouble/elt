@@ -23,15 +23,13 @@ package = false
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["src"]
 
 [tool.ruff]
 target-version = "py312"
-src = ["."]
+src = ["src", "tests"]
 include = [
-  "lambda_handler.py",
-  "mongo_snowflake_pipeline.py",
-  "structured_logging.py",
-  "main.py",
+  "src/**/*.py",
   "tests/**/*.py",
 ]
 
@@ -40,6 +38,7 @@ select = ["E", "F", "I", "UP", "W"]
 
 [tool.mypy]
 python_version = "3.12"
+mypy_path = "src"
 warn_return_any = true
 warn_unused_configs = true
 warn_unused_ignores = true
