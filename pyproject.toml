@@ -1,0 +1,49 @@
+[project]
+name = "functions-elt"
+version = "0.1.0"
+description = "Loads MongoDB data into Snowflake with dlt"
+requires-python = ">=3.12"
+dependencies = [
+  "boto3>=1.43.71,<2",
+  "dlt[snowflake]>=1.30.0,<2",
+  "pymongo>=4.17.0,<5",
+  "smart-open[s3]>=8.0.1,<11",
+]
+
+[dependency-groups]
+dev = [
+  "boto3-stubs[s3,secretsmanager]>=1.43.71",
+  "mypy>=2.3.0,<3",
+  "pytest>=9.1.1,<10",
+  "ruff>=0.16.3,<1",
+]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+target-version = "py312"
+src = ["."]
+include = [
+  "lambda_handler.py",
+  "mongo_snowflake_pipeline.py",
+  "main.py",
+  "tests/**/*.py",
+]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "W"]
+
+[tool.mypy]
+python_version = "3.12"
+warn_return_any = true
+warn_unused_configs = true
+warn_unused_ignores = true
+check_untyped_defs = true
+
+[[tool.mypy.overrides]]
+module = ["dlt.*", "smart_open.*"]
+ignore_missing_imports = true

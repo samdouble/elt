@@ -1,0 +1,83 @@
+name: Publish
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      AWS_REGION: ${{ vars.INFRA_AWS_REGION }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v6
+        with:
+          aws-region: ${{ vars.INFRA_AWS_REGION }}
+          aws-access-key-id: ${{ secrets.INFRA_AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.INFRA_AWS_SECRET_ACCESS_KEY }}
+      - name: Login to Amazon ECR
+        id: login-ecr
+        uses: aws-actions/amazon-ecr-login@v2
+      - name: Build and push Lambda container image
+        env:
+          REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+          REPOSITORY: elt
+          IMAGE_TAG: ${{ github.ref_name }}
+        run: |
+          export VERSION=${{ github.ref_name }}
+          export TAG="${VERSION#v}"
+          set -euo pipefail
+          : "${REGISTRY:?}"
+          : "${REPOSITORY:?Set GitHub variable AWS_ECR_REPOSITORY}"
+          IMAGE_URI="${REGISTRY}/${REPOSITORY}:${TAG}"
+          docker buildx build \
+            --platform linux/amd64 \
+            --provenance=false \
+            --sbom=false \
+            -t "${IMAGE_URI}" \
+            -t "${REGISTRY}/${REPOSITORY}:latest" \
+            --output type=image,push=true,oci-mediatypes=false \
+            .
+          echo "IMAGE_URI=${IMAGE_URI}" >> "${GITHUB_ENV}"
+      - name: Point Lambda at new image
+        env:
+          LAMBDA_FUNCTION_NAME: elt
+        run: |
+          set -euo pipefail
+          : "${LAMBDA_FUNCTION_NAME:?Set GitHub variable AWS_LAMBDA_FUNCTION_NAME (Terraform output lambda_function_name)}"
+          : "${IMAGE_URI:?}"
+          : "${AWS_REGION:?}"
+
+          set +e
+          get_out="$(aws lambda get-function \
+            --region "${AWS_REGION}" \
+            --function-name "${LAMBDA_FUNCTION_NAME}" 2>&1 >/dev/null)"
+          get_status=$?
+          set -e
+          if [ "$get_status" -ne 0 ]; then
+            if grep -q 'ResourceNotFoundException' <<<"$get_out"; then
+              echo "Pushed ${IMAGE_URI}. Lambda ${LAMBDA_FUNCTION_NAME} does not exist yet. Re-run infra deploy to create it."
+              exit 0
+            fi
+            echo "$get_out" >&2
+            exit "$get_status"
+          fi
+
+          aws lambda update-function-code \
+            --region "${AWS_REGION}" \
+            --function-name "${LAMBDA_FUNCTION_NAME}" \
+            --image-uri "${IMAGE_URI}"
+
+          aws lambda wait function-updated \
+            --region "${AWS_REGION}" \
+            --function-name "${LAMBDA_FUNCTION_NAME}"
+
+          echo "Updated Lambda ${LAMBDA_FUNCTION_NAME} to ${IMAGE_URI}"

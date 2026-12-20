@@ -1,0 +1,75 @@
+name: Release Please
+
+on:
+  push:
+    branches:
+      - master
+
+concurrency:
+  group: release-please-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  release-please:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Create GitHub releases
+        uses: googleapis/release-please-action@v5
+        id: release
+        with:
+          token: ${{ secrets.PAT }}
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+          target-branch: master
+          skip-github-pull-request: true
+      - name: Print release outputs for debugging
+        env:
+          RELEASE_OUTPUTS: ${{ toJson(steps.release.outputs) }}
+        run: |
+          echo "Release outputs:"
+          echo "$RELEASE_OUTPUTS"
+
+  release-please-prs:
+    runs-on: ubuntu-latest
+    needs: release-please
+    timeout-minutes: 10
+    steps:
+      - name: Open release pull requests
+        uses: googleapis/release-please-action@v5
+        with:
+          token: ${{ secrets.PAT }}
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+          target-branch: master
+          skip-github-release: true
+      - name: Close PRs for versions that already have tags
+        env:
+          GH_TOKEN: ${{ secrets.PAT }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          prs="$(gh pr list --state open --label "autorelease: pending" --json number,title --jq '.[] | [.number, .title] | @tsv')"
+          if [ -z "$prs" ]; then
+            echo "No pending release PRs."
+            exit 0
+          fi
+          while IFS=$'\t' read -r number title; do
+            [ -z "${number:-}" ] && continue
+            if ! echo "$title" | grep -Eq '^chore: release [0-9]+\.[0-9]+\.[0-9]+$'; then
+              echo "Skipping PR #${number} with unexpected title: ${title}"
+              continue
+            fi
+            version="$(echo "$title" | sed -E 's/^chore: release ([0-9]+\.[0-9]+\.[0-9]+)$/\1/')"
+            tag="v${version}"
+            if gh release view "$tag" >/dev/null 2>&1; then
+              echo "Closing PR #${number} because ${tag} already exists"
+              gh pr close "$number" --comment "Closing because \`${tag}\` already exists. Merging this PR would re-release the same version and can revert other packages in \`.release-please-manifest.json\`."
+            else
+              echo "Keeping PR #${number} (${tag} does not exist yet)"
+            fi
+          done <<< "$prs"
