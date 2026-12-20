@@ -35,7 +35,7 @@ jobs:
           uv export --no-dev --frozen --no-emit-project -o requirements.txt
           uv pip install pip
       - name: Compile
-        run: uv run python -m compileall -q main.py lambda_handler.py mongo_snowflake_pipeline.py
+        run: uv run python -m compileall -q main.py lambda_handler.py mongo_snowflake_pipeline.py structured_logging.py
       - name: Test
         run: uv run pytest -q
       - name: Docker build

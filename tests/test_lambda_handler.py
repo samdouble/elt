@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import tarfile
 from pathlib import Path
 from typing import Any
@@ -316,6 +317,55 @@ def test_handler_success_uploads_state(
 
 @patch("lambda_handler.run_mongo_to_snowflake")
 @patch("lambda_handler.boto3.client")
+def test_handler_success_logs_counts(
+    mock_boto_client: MagicMock,
+    mock_run: MagicMock,
+    monkeypatch: pytest.MonkeyPatch,
+    elt_secret_json: str,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    _handler_env(monkeypatch)
+    pipelines_root = tmp_path / "dlt-pipelines-root"
+    _patch_pipelines_root(monkeypatch, pipelines_root)
+
+    sm = MagicMock()
+    s3 = MagicMock()
+    s3.head_object.side_effect = _client_error("404")
+    mock_boto_client.side_effect = lambda name: sm if name == "secretsmanager" else s3
+    sm.get_secret_value.return_value = {"SecretString": elt_secret_json}
+
+    def create_state(*_args: Any, **_kwargs: Any) -> MongoLoadResult:
+        pipe = pipelines_root / "mongo_elt"
+        pipe.mkdir(parents=True, exist_ok=True)
+        (pipe / "state.json").write_text("{}", encoding="utf-8")
+        return MongoLoadResult(more=False, documents={"events": 2, "fights": 5})
+
+    mock_run.side_effect = create_state
+    context = MagicMock()
+    context.aws_request_id = "req-abc"
+    caplog.set_level(logging.INFO)
+
+    lh.handler({"source": "aws.events"}, context)
+
+    completed = [
+        record
+        for record in caplog.records
+        if getattr(record, "event", None) == "pipeline_completed"
+    ]
+    assert len(completed) == 1
+    record = completed[0]
+    assert getattr(record, "ok") is True
+    assert getattr(record, "documents") == 7
+    assert getattr(record, "backlog") is False
+    assert getattr(record, "collections") == [
+        {"name": "events", "documents": 2},
+        {"name": "fights", "documents": 5},
+    ]
+
+
+@patch("lambda_handler.run_mongo_to_snowflake")
+@patch("lambda_handler.boto3.client")
 def test_handler_pipeline_failure_skips_upload(
     mock_boto_client: MagicMock,
     mock_run: MagicMock,
@@ -338,6 +388,41 @@ def test_handler_pipeline_failure_skips_upload(
         lh.handler({}, None)
 
     s3.upload_file.assert_not_called()
+
+
+@patch("lambda_handler.run_mongo_to_snowflake")
+@patch("lambda_handler.boto3.client")
+def test_handler_pipeline_failure_logs_error(
+    mock_boto_client: MagicMock,
+    mock_run: MagicMock,
+    monkeypatch: pytest.MonkeyPatch,
+    elt_secret_json: str,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    _handler_env(monkeypatch)
+    pipelines_root = tmp_path / "dlt-pipelines-root"
+    _patch_pipelines_root(monkeypatch, pipelines_root)
+
+    sm = MagicMock()
+    s3 = MagicMock()
+    s3.head_object.side_effect = _client_error("404")
+    mock_boto_client.side_effect = lambda name: sm if name == "secretsmanager" else s3
+    sm.get_secret_value.return_value = {"SecretString": elt_secret_json}
+    mock_run.side_effect = RuntimeError("boom")
+    caplog.set_level(logging.INFO)
+
+    with pytest.raises(RuntimeError, match="boom"):
+        lh.handler({}, None)
+
+    failed = [
+        record
+        for record in caplog.records
+        if getattr(record, "event", None) == "pipeline_failed"
+    ]
+    assert len(failed) == 1
+    assert failed[0].levelno == logging.ERROR
+    assert failed[0].exc_info is not None
 
 
 @patch("lambda_handler.run_mongo_to_snowflake")

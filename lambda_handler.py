@@ -20,12 +20,9 @@ from mongo_snowflake_pipeline import (
     run_mongo_to_snowflake,
     sync_config_from_json,
 )
+from structured_logging import bind_request_id, clear_request_id, configure_logging
 
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s %(levelname)s %(message)s",
-    datefmt="%Y-%m-%dT%H:%M:%SZ",
-)
+configure_logging()
 log = logging.getLogger(__name__)
 
 S3_PREFIX = "dlt-pipeline-state"
@@ -58,6 +55,11 @@ def _download_state_if_present(s3: Any, bucket: str, key: str, dest_dir: Path) -
                 "No existing pipeline state at s3://%s/%s (first run)",
                 bucket,
                 key,
+                extra={
+                    "event": "pipeline_state_missing",
+                    "bucket": bucket,
+                    "key": key,
+                },
             )
             return
         raise
@@ -68,7 +70,16 @@ def _download_state_if_present(s3: Any, bucket: str, key: str, dest_dir: Path) -
         with tarfile.open(tmp.name, "r:gz") as tf:
             tf.extractall(dest_dir, filter="data")
         _ensure_dlt_package_dirs(dest_dir)
-        log.info("Restored dlt state from s3://%s/%s", bucket, key)
+        log.info(
+            "Restored dlt state from s3://%s/%s",
+            bucket,
+            key,
+            extra={
+                "event": "pipeline_state_restored",
+                "bucket": bucket,
+                "key": key,
+            },
+        )
     finally:
         Path(tmp.name).unlink(missing_ok=True)
 
@@ -128,7 +139,16 @@ def _upload_state(s3: Any, bucket: str, key: str, src_dir: Path) -> None:
                 elif path.is_dir() and not any(path.iterdir()):
                     tf.add(path, arcname=arc, recursive=False)
         s3.upload_file(tmp.name, bucket, key)
-        log.info("Uploaded dlt state to s3://%s/%s", bucket, key)
+        log.info(
+            "Uploaded dlt state to s3://%s/%s",
+            bucket,
+            key,
+            extra={
+                "event": "pipeline_state_uploaded",
+                "bucket": bucket,
+                "key": key,
+            },
+        )
     finally:
         Path(tmp.name).unlink(missing_ok=True)
 
@@ -141,7 +161,30 @@ def _sync_config_from_env() -> SyncConfig:
 
 
 def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
+    bind_request_id(context)
+    try:
+        return _run_handler(event, context)
+    except Exception:
+        log.exception(
+            "Pipeline failed",
+            extra={"event": "pipeline_failed"},
+        )
+        raise
+    finally:
+        clear_request_id()
+
+
+def _run_handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
     sync = _sync_config_from_env()
+    source = str(event.get("source", "unknown"))
+    log.info(
+        "Pipeline started",
+        extra={
+            "event": "pipeline_started",
+            "source": source,
+            "collections": [spec.name for spec in sync.collections],
+        },
+    )
 
     sm = boto3.client("secretsmanager")
     s3 = boto3.client("s3")
@@ -177,31 +220,28 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
         _commit_state(s3, bucket, state_key, pipelines_root)
 
     synced: dict[str, int] = {}
-    try:
-        more = True
-        while more:
-            loaded: MongoLoadResult = run_mongo_to_snowflake(
-                mongo_uri=mongo_uri,
-                mongo_database=mongo_database,
-                collections=sync.collections,
-                snowflake_creds=snowflake_creds,
-                snowflake_dataset=os.environ.get("SNOWFLAKE_DATASET", "mongo_raw"),
-                pipelines_dir=str(pipelines_root),
-                on_batch_committed=commit_batch,
-                should_continue=should_continue,
+    more = True
+    while more:
+        loaded: MongoLoadResult = run_mongo_to_snowflake(
+            mongo_uri=mongo_uri,
+            mongo_database=mongo_database,
+            collections=sync.collections,
+            snowflake_creds=snowflake_creds,
+            snowflake_dataset=os.environ.get("SNOWFLAKE_DATASET", "mongo_raw"),
+            pipelines_dir=str(pipelines_root),
+            on_batch_committed=commit_batch,
+            should_continue=should_continue,
+        )
+        for name, count in loaded.documents.items():
+            synced[name] = synced.get(name, 0) + count
+        more = loaded.more
+        if more and not _another_batch(context):
+            log.info(
+                "Mongo backlog remains; leaving it for the next run "
+                "so this one can finish",
+                extra={"event": "pipeline_backlog_deferred"},
             )
-            for name, count in loaded.documents.items():
-                synced[name] = synced.get(name, 0) + count
-            more = loaded.more
-            if more and not _another_batch(context):
-                log.info(
-                    "Mongo backlog remains; leaving it for the next run "
-                    "so this one can finish"
-                )
-                break
-    except Exception:
-        log.exception("Pipeline failed")
-        raise
+            break
 
     if any(pipelines_root.iterdir()):
         _upload_state(s3, bucket, state_key, pipelines_root)
@@ -209,17 +249,33 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
         log.warning(
             "Expected pipeline state missing under %s; skipping upload",
             pipelines_root,
+            extra={
+                "event": "pipeline_state_upload_skipped",
+                "path": str(pipelines_root),
+            },
         )
+
+    collections = [{"name": name, "documents": count} for name, count in synced.items()]
+    documents = sum(synced.values())
+    log.info(
+        "Pipeline completed",
+        extra={
+            "event": "pipeline_completed",
+            "ok": True,
+            "source": source,
+            "collections": collections,
+            "documents": documents,
+            "backlog": more,
+        },
+    )
 
     return {
         "statusCode": 200,
         "body": json.dumps(
             {
                 "ok": True,
-                "event": str(event.get("source", "unknown")),
-                "collections": [
-                    {"name": name, "documents": count} for name, count in synced.items()
-                ],
+                "event": source,
+                "collections": collections,
             }
         ),
     }

@@ -683,6 +683,11 @@ def run_mongo_to_snowflake(
                     "Deferring %s.%s until the next run",
                     mongo_database,
                     name,
+                    extra={
+                        "event": "collection_deferred",
+                        "database": mongo_database,
+                        "collection": name,
+                    },
                 )
                 return MongoLoadResult(more=True, documents=documents)
 
@@ -705,12 +710,28 @@ def run_mongo_to_snowflake(
                 len(rows),
                 page_size,
                 full,
+                extra={
+                    "event": "collection_page_loaded",
+                    "database": mongo_database,
+                    "collection": name,
+                    "documents": len(rows),
+                    "batch_size": page_size,
+                    "more": full,
+                },
             )
             if rows:
                 info = pipeline.run(
                     [_page_resource(name, rows, primary_keys_by_collection[name])]
                 )
-                log.info("dlt load %s: %s", name, info)
+                log.info(
+                    "dlt load %s: %s",
+                    name,
+                    info,
+                    extra={
+                        "event": "dlt_load_completed",
+                        "collection": name,
+                    },
+                )
             if new_cursor is not None:
                 cursors[name] = new_cursor
                 _save_cursors(pipelines_dir, cursors)

@@ -30,6 +30,7 @@ src = ["."]
 include = [
   "lambda_handler.py",
   "mongo_snowflake_pipeline.py",
+  "structured_logging.py",
   "main.py",
   "tests/**/*.py",
 ]
