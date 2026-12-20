@@ -17,3 +17,32 @@ cp env.example .env
 uv sync --all-groups
 uv run pytest
 ```
+
+## Container image
+
+Tagged releases publish a Lambda-compatible `linux/amd64` image to Docker Hub:
+
+```sh
+docker pull samdouble/elt:0.1.0
+```
+
+Lambda still runs the image from Amazon ECR in the same region as the function. Copy a published tag into ECR, then point the function at that URI:
+
+```sh
+AWS_REGION=us-east-1
+ACCOUNT_ID=123456789012
+TAG=0.1.0
+ECR_URI="${ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com/elt"
+
+docker pull --platform linux/amd64 "samdouble/elt:${TAG}"
+aws ecr get-login-password --region "${AWS_REGION}" \
+  | docker login --username AWS --password-stdin "${ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com"
+docker tag "samdouble/elt:${TAG}" "${ECR_URI}:${TAG}"
+docker push "${ECR_URI}:${TAG}"
+aws lambda update-function-code \
+  --region "${AWS_REGION}" \
+  --function-name elt \
+  --image-uri "${ECR_URI}:${TAG}"
+```
+
+The publish workflow needs GitHub secrets `DOCKERHUB_USERNAME` and `DOCKERHUB_PASSWORD`.

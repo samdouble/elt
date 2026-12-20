@@ -8,12 +8,12 @@ import pytest
 @pytest.fixture
 def snowflake_creds() -> dict[str, str]:
     return {
-        "host": "xy12345.ca-central-1.aws",
+        "host": "ORGID-ACCTID",
         "username": "elt_user",
         "password": "secret",
-        "database": "ANALYTICS",
+        "database": "ELT_DB",
         "warehouse": "COMPUTE_WH",
-        "role": "ELT_ROLE",
+        "role": "SYSADMIN",
     }
 
 
